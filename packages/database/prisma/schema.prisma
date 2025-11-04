@@ -1,0 +1,722 @@
+// Adify.pt Database Schema
+generator client {
+  provider = "prisma-client-js"
+  output   = "../node_modules/.prisma/client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// USER & AUTHENTICATION
+// ============================================================================
+
+enum UserRole {
+  OWNER         // Regular owner/advertiser
+  MODERATOR     // Content moderator
+  FINANCE       // Finance team
+  OPS           // Operations
+  SUPPORT       // Support team
+  CONTENT       // Content manager
+  SUPER_ADMIN   // Full access
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  BANNED
+  PENDING_VERIFICATION
+  DELETED
+}
+
+model User {
+  id                String          @id @default(cuid())
+  email             String          @unique
+  emailVerified     DateTime?
+  passwordHash      String?
+  handle            String?         @unique
+  displayName       String?
+  avatarUrl         String?
+
+  // 2FA
+  twoFactorEnabled  Boolean         @default(false)
+  twoFactorSecret   String?
+
+  // Status & roles
+  status            UserStatus      @default(PENDING_VERIFICATION)
+  roles             UserRole[]      @default([OWNER])
+
+  // KYC & verification
+  kycVerified       Boolean         @default(false)
+  kycData           Json?
+
+  // Privacy & preferences
+  publicProfile     Boolean         @default(false)
+  consentGiven      Json?
+  preferences       Json?
+
+  // Timestamps
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  lastLoginAt       DateTime?
+  deletedAt         DateTime?
+
+  // Relations
+  sessions          Session[]
+  tiles             Tile[]
+  orders            Order[]
+  certificates      Certificate[]
+  reports           Report[]        @relation("ReportCreator")
+  reportedAds       Report[]        @relation("ReportedAd")
+  analyticsEvents   AnalyticsEvent[]
+  auditLogs         AuditLog[]
+  supportTickets    SupportTicket[]
+  apiTokens         ApiToken[]
+
+  @@index([email])
+  @@index([handle])
+  @@index([status])
+  @@map("users")
+}
+
+model Session {
+  id                String      @id @default(cuid())
+  userId            String
+  token             String      @unique
+  refreshToken      String?     @unique
+  deviceInfo        Json?
+  ipAddress         String?
+  userAgent         String?
+  expiresAt         DateTime
+  createdAt         DateTime    @default(now())
+  revokedAt         DateTime?
+
+  user              User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([token])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model ApiToken {
+  id                String      @id @default(cuid())
+  userId            String
+  name              String
+  token             String      @unique
+  scopes            String[]
+  lastUsedAt        DateTime?
+  expiresAt         DateTime?
+  createdAt         DateTime    @default(now())
+  revokedAt         DateTime?
+
+  user              User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([token])
+  @@map("api_tokens")
+}
+
+// ============================================================================
+// ZONES & WORLD MAP
+// ============================================================================
+
+model Zone {
+  id                String      @id @default(cuid())
+  name              String
+  slug              String      @unique
+  description       String?
+
+  // Spatial data (GeoJSON polygon)
+  polygon           Json        // Array of [x,y] coordinates
+
+  // Spawn rectangle (where users teleport to)
+  spawnMinX         Float
+  spawnMinY         Float
+  spawnMaxX         Float
+  spawnMaxY         Float
+
+  // Pricing
+  premiumMultiplier Float       @default(1.0)
+
+  // Category & visibility
+  category          String?
+  visible           Boolean     @default(true)
+  featured          Boolean     @default(false)
+
+  // SEO
+  metaTitle         String?
+  metaDescription   String?
+
+  // Timestamps
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  // Relations
+  tiles             Tile[]
+
+  @@index([slug])
+  @@index([visible])
+  @@map("zones")
+}
+
+// ============================================================================
+// TILES & CONTENT
+// ============================================================================
+
+enum TileStatus {
+  RESERVED          // Payment received, not yet committed
+  PENDING_MODERATION
+  ACTIVE
+  REJECTED
+  SUSPENDED
+  EXPIRED
+  TRANSFERRED
+}
+
+enum ScaleTier {
+  TINY              // 1x1
+  SMALL             // 2x2 or similar
+  MEDIUM            // 4x4 or similar
+  LARGE             // 8x8 or similar
+  MEGA              // 16x16+
+}
+
+model Tile {
+  id                String          @id @default(cuid())
+  ownerId           String
+
+  // Spatial bounds
+  minX              Float
+  minY              Float
+  maxX              Float
+  maxY              Float
+
+  // Classification
+  scaleTier         ScaleTier
+  category          String?
+  zoneId            String?
+
+  // Status
+  status            TileStatus      @default(RESERVED)
+
+  // Purchase info
+  purchasePrice     Float
+  currency          String          @default("EUR")
+
+  // Timestamps
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  activatedAt       DateTime?
+  expiresAt         DateTime?
+
+  // Relations
+  owner             User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  zone              Zone?           @relation(fields: [zoneId], references: [id])
+  revisions         AdRevision[]
+  activeRevision    AdRevision?     @relation("ActiveRevision", fields: [activeRevisionId], references: [id])
+  activeRevisionId  String?         @unique
+  certificates      Certificate[]
+  orders            OrderItem[]
+  analyticsEvents   AnalyticsEvent[]
+  analyticsRollups  AnalyticsRollup[]
+  reports           Report[]
+
+  @@index([ownerId])
+  @@index([status])
+  @@index([zoneId])
+  @@index([minX, minY, maxX, maxY])
+  @@map("tiles")
+}
+
+enum ModerationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  FLAGGED
+  APPEALED
+}
+
+model AdRevision {
+  id                String            @id @default(cuid())
+  tileId            String
+
+  // Content
+  title             String
+  link              String
+  altText           String?
+  category          String
+
+  // Image keys (CDN paths)
+  imageLod128       String?
+  imageLod256       String?
+  imageLod512       String?
+  imageLod1024      String?
+  imageOriginal     String?
+
+  // Moderation
+  moderationStatus  ModerationStatus  @default(PENDING)
+  moderationScore   Float?            // ML score 0-1
+  moderationReason  String?
+  moderatedBy       String?
+  moderatedAt       DateTime?
+
+  // Flags
+  isAdultContent    Boolean           @default(false)
+
+  // Timestamps
+  createdAt         DateTime          @default(now())
+
+  // Relations
+  tile              Tile              @relation(fields: [tileId], references: [id], onDelete: Cascade)
+  activeTile        Tile?             @relation("ActiveRevision")
+
+  @@index([tileId])
+  @@index([moderationStatus])
+  @@index([createdAt])
+  @@map("ad_revisions")
+}
+
+// ============================================================================
+// ORDERS & PAYMENTS
+// ============================================================================
+
+enum OrderStatus {
+  PENDING
+  PAYMENT_PROCESSING
+  PAID
+  FAILED
+  REFUNDED
+  DISPUTED
+  CANCELLED
+}
+
+model Order {
+  id                String        @id @default(cuid())
+  userId            String
+
+  // Pricing
+  subtotal          Float
+  taxAmount         Float         @default(0)
+  totalAmount       Float
+  currency          String        @default("EUR")
+
+  // Payment
+  status            OrderStatus   @default(PENDING)
+  paymentProvider   String?       // "stripe"
+  paymentIntentId   String?       @unique
+  paymentMethod     String?
+
+  // Quote (for verification)
+  quoteSignature    String?
+  quoteExpiresAt    DateTime?
+
+  // Billing info
+  billingInfo       Json?
+  invoiceUrl        String?
+  receiptUrl        String?
+
+  // Timestamps
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  paidAt            DateTime?
+  refundedAt        DateTime?
+
+  // Relations
+  user              User          @relation(fields: [userId], references: [id])
+  items             OrderItem[]
+
+  @@index([userId])
+  @@index([status])
+  @@index([paymentIntentId])
+  @@map("orders")
+}
+
+model OrderItem {
+  id                String      @id @default(cuid())
+  orderId           String
+  tileId            String
+
+  // Pricing breakdown
+  basePrice         Float
+  zonePremium       Float       @default(0)
+  outOfZonePremium  Float       @default(0)
+  hubPremium        Float       @default(0)
+  subtotal          Float
+
+  // Metadata
+  metadata          Json?
+
+  order             Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  tile              Tile        @relation(fields: [tileId], references: [id])
+
+  @@index([orderId])
+  @@index([tileId])
+  @@map("order_items")
+}
+
+// ============================================================================
+// CERTIFICATES
+// ============================================================================
+
+enum CertificateStatus {
+  ISSUED
+  VOIDED
+  EXPIRED
+}
+
+model Certificate {
+  id                String              @id @default(cuid())
+  certificateId     String              @unique // Public-facing ID
+  tileId            String
+  ownerId           String
+  orderId           String?
+
+  // Transaction proof
+  transactionHash   String?
+  policyHash        String
+
+  // Files (CDN keys)
+  pdfKey            String?
+  jsonKey           String?
+  qrCodeKey         String?
+
+  // Status
+  status            CertificateStatus   @default(ISSUED)
+
+  // Timestamps
+  issuedAt          DateTime            @default(now())
+  expiresAt         DateTime?
+  voidedAt          DateTime?
+  voidReason        String?
+
+  // Relations
+  tile              Tile                @relation(fields: [tileId], references: [id])
+  owner             User                @relation(fields: [ownerId], references: [id])
+
+  @@index([certificateId])
+  @@index([tileId])
+  @@index([ownerId])
+  @@index([status])
+  @@map("certificates")
+}
+
+// ============================================================================
+// ANALYTICS
+// ============================================================================
+
+enum EventType {
+  VIEW
+  CLICK
+  HOVER
+  LOAD
+}
+
+model AnalyticsEvent {
+  id                String      @id @default(cuid())
+  type              EventType
+  tileId            String?
+  ownerId           String?
+
+  // Context
+  sessionId         String?
+  ipAddress         String?
+  userAgent         String?
+  referrer          String?
+
+  // Spatial
+  zoom              Float?
+  viewportX         Float?
+  viewportY         Float?
+
+  // Metadata
+  metadata          Json?
+
+  // Timestamp
+  timestamp         DateTime    @default(now())
+
+  // Relations
+  tile              Tile?       @relation(fields: [tileId], references: [id], onDelete: SetNull)
+  owner             User?       @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+
+  @@index([tileId, timestamp])
+  @@index([ownerId, timestamp])
+  @@index([type, timestamp])
+  @@map("analytics_events")
+}
+
+enum RollupPeriod {
+  HOURLY
+  DAILY
+  WEEKLY
+  MONTHLY
+}
+
+model AnalyticsRollup {
+  id                String          @id @default(cuid())
+  tileId            String
+  ownerId           String
+  period            RollupPeriod
+  periodStart       DateTime
+  periodEnd         DateTime
+
+  // Metrics
+  views             Int             @default(0)
+  clicks            Int             @default(0)
+  hovers            Int             @default(0)
+  uniqueVisitors    Int             @default(0)
+
+  // Additional data
+  topReferrers      Json?
+  heatmapData       Json?
+
+  tile              Tile            @relation(fields: [tileId], references: [id], onDelete: Cascade)
+
+  @@unique([tileId, period, periodStart])
+  @@index([ownerId, period, periodStart])
+  @@map("analytics_rollups")
+}
+
+// ============================================================================
+// REPORTS & MODERATION
+// ============================================================================
+
+enum ReportReason {
+  INAPPROPRIATE_CONTENT
+  MISLEADING
+  COPYRIGHT
+  ADULT_CONTENT_VIOLATION
+  MALWARE
+  SPAM
+  OTHER
+}
+
+enum ReportStatus {
+  PENDING
+  INVESTIGATING
+  RESOLVED
+  DISMISSED
+}
+
+model Report {
+  id                String          @id @default(cuid())
+  adId              String
+  reporterId        String?
+
+  // Report details
+  reason            ReportReason
+  description       String?
+  evidence          Json?           // URLs, screenshots, etc.
+
+  // Resolution
+  status            ReportStatus    @default(PENDING)
+  resolution        String?
+  resolvedBy        String?
+  resolvedAt        DateTime?
+
+  // Actions taken
+  actionsTaken      Json?
+
+  // Timestamps
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  // Relations
+  ad                Tile            @relation(fields: [adId], references: [id])
+  reporter          User?           @relation("ReportCreator", fields: [reporterId], references: [id])
+  reportedOwner     User?           @relation("ReportedAd", fields: [reportedOwnerId], references: [id])
+  reportedOwnerId   String?
+
+  @@index([adId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("reports")
+}
+
+// ============================================================================
+// SUPPORT
+// ============================================================================
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  WAITING_ON_USER
+  RESOLVED
+  CLOSED
+}
+
+enum TicketPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+model SupportTicket {
+  id                String          @id @default(cuid())
+  userId            String
+  subject           String
+  description       String
+
+  status            TicketStatus    @default(OPEN)
+  priority          TicketPriority  @default(NORMAL)
+
+  assignedTo        String?
+
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  resolvedAt        DateTime?
+
+  user              User            @relation(fields: [userId], references: [id])
+  messages          TicketMessage[]
+
+  @@index([userId])
+  @@index([status])
+  @@map("support_tickets")
+}
+
+model TicketMessage {
+  id                String          @id @default(cuid())
+  ticketId          String
+  authorId          String?
+  isStaff           Boolean         @default(false)
+  content           String
+  attachments       Json?
+
+  createdAt         DateTime        @default(now())
+
+  ticket            SupportTicket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId])
+  @@map("ticket_messages")
+}
+
+// ============================================================================
+// SETTINGS & CONFIGURATION
+// ============================================================================
+
+model SystemSetting {
+  key               String      @id
+  value             Json
+  description       String?
+  updatedBy         String?
+  updatedAt         DateTime    @updatedAt
+
+  @@map("system_settings")
+}
+
+model FeatureFlag {
+  key               String      @id
+  enabled           Boolean     @default(false)
+  environment       String?     // null = all, or "dev", "staging", "prod"
+  description       String?
+  rolloutPercentage Int         @default(100)
+  updatedAt         DateTime    @updatedAt
+
+  @@map("feature_flags")
+}
+
+// ============================================================================
+// AUDIT LOG
+// ============================================================================
+
+model AuditLog {
+  id                String      @id @default(cuid())
+  actorId           String?
+  actorType         String      // "user", "system", "admin"
+  action            String      // "create", "update", "delete", etc.
+  entityType        String      // "tile", "order", "user", etc.
+  entityId          String?
+
+  // Changes
+  changes           Json?       // Diff of changes
+  metadata          Json?
+
+  // Context
+  ipAddress         String?
+  userAgent         String?
+
+  timestamp         DateTime    @default(now())
+
+  actor             User?       @relation(fields: [actorId], references: [id])
+
+  @@index([actorId, timestamp])
+  @@index([entityType, entityId])
+  @@index([timestamp])
+  @@map("audit_logs")
+}
+
+// ============================================================================
+// HUB & FEATURED CONTENT
+// ============================================================================
+
+model HubSlot {
+  id                String      @id @default(cuid())
+  position          Int         @unique
+  tileId            String?
+
+  // Scheduling
+  startAt           DateTime?
+  endAt             DateTime?
+
+  // Priority (higher = more important)
+  priority          Int         @default(0)
+
+  // Fallback creative
+  fallbackImage     String?
+  fallbackLink      String?
+
+  active            Boolean     @default(true)
+
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  @@index([active, priority])
+  @@map("hub_slots")
+}
+
+// ============================================================================
+// WEBHOOKS (outbound)
+// ============================================================================
+
+model Webhook {
+  id                String      @id @default(cuid())
+  url               String
+  events            String[]    // Array of event types to subscribe to
+  secret            String      // For signing payloads
+  active            Boolean     @default(true)
+
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  deliveries        WebhookDelivery[]
+
+  @@map("webhooks")
+}
+
+model WebhookDelivery {
+  id                String      @id @default(cuid())
+  webhookId         String
+  event             String
+  payload           Json
+
+  // Delivery status
+  status            String      // "pending", "success", "failed"
+  attempts          Int         @default(0)
+  lastAttemptAt     DateTime?
+  nextRetryAt       DateTime?
+
+  // Response
+  responseStatus    Int?
+  responseBody      String?
+
+  createdAt         DateTime    @default(now())
+
+  webhook           Webhook     @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+
+  @@index([webhookId, status])
+  @@index([nextRetryAt])
+  @@map("webhook_deliveries")
+}

@@ -1,0 +1,116 @@
+version: '3.8'
+
+services:
+  # API Server
+  api:
+    build:
+      context: ../
+      dockerfile: docker/Dockerfile.api
+    container_name: adify-api-prod
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+    env_file:
+      - ../.env.production
+    ports:
+      - '3001:3001'
+    depends_on:
+      - postgres
+      - redis
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:3001/health']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Public Website
+  public:
+    build:
+      context: ../
+      dockerfile: docker/Dockerfile.public
+    container_name: adify-public-prod
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+    env_file:
+      - ../.env.production
+    ports:
+      - '3000:3000'
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:3000']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Client App
+  client:
+    build:
+      context: ../
+      dockerfile: docker/Dockerfile.client
+    container_name: adify-client-prod
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+    env_file:
+      - ../.env.production
+    ports:
+      - '3001:3001'
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:3001']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Admin CMS
+  admin:
+    build:
+      context: ../
+      dockerfile: docker/Dockerfile.admin
+    container_name: adify-admin-prod
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+    env_file:
+      - ../.env.production
+    ports:
+      - '3002:3002'
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:3002']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # PostgreSQL (use managed service in production)
+  postgres:
+    image: postgres:16-alpine
+    container_name: adify-postgres-prod
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+    volumes:
+      - postgres-prod-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${DB_USER}']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis (use managed service in production)
+  redis:
+    image: redis:7-alpine
+    container_name: adify-redis-prod
+    restart: unless-stopped
+    command: redis-server --requirepass ${REDIS_PASSWORD}
+    volumes:
+      - redis-prod-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', '--raw', 'incr', 'ping']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  postgres-prod-data:
+  redis-prod-data:
